@@ -185,6 +185,45 @@
         min-width: 90px;
       }
 
+      .items,
+      .unassigned-items {
+        container-type: inline-size;
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      @container (max-width: 480px) {
+        .item-row {
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
+
+        .item-row > :first-child {
+          grid-column: 1 / -1;
+        }
+
+        .item-row select {
+          width: 100%;
+          min-width: 0;
+        }
+      }
+
+      .share-panel {
+        display: flex;
+        gap: 8px;
+      }
+
+      .share-panel[hidden] {
+        display: none;
+      }
+
+      .share-panel input {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .share-panel a {
+        text-decoration: none;
+      }
+
       .unassigned-section {
         display: none;
         background: #fff;
@@ -270,6 +309,26 @@
       .person-breakdown {
         padding-bottom: 8px;
         border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      }
+
+      /* Keep long names and the Venmo button inside the dark panel. */
+      .validation-panel,
+      .person-breakdown {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .person-breakdown .summary-row {
+        flex-wrap: wrap;
+      }
+
+      .person-breakdown .summary-row > :first-child {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .person-breakdown .button-row {
+        margin-left: auto;
+        align-items: center;
       }
 
       .person-breakdown:last-child {
@@ -611,25 +670,6 @@
         body {
           padding: 12px;
         }
-
-        .item-row {
-          grid-template-columns: 1fr auto auto auto;
-          grid-template-rows: auto auto;
-          row-gap: 6px;
-        }
-
-        /* Name input spans full width on row 1 */
-        .item-row > :first-child {
-          grid-column: 1 / -1;
-          grid-row: 1;
-        }
-
-        /* Price + controls on row 2 */
-        .item-row > :nth-child(n+2) { grid-row: 2; }
-        .item-row > :nth-child(2) { grid-column: 1; }
-        .item-row > :nth-child(3) { grid-column: 2; }
-        .item-row > :nth-child(4) { grid-column: 3; }
-        .item-row > :nth-child(5) { grid-column: 4; }
       }
     </style>
   </head>
@@ -790,6 +830,14 @@
             <div id="person-summary"></div>
           </div>
 
+          <button class="button" id="share-btn">Share breakdown</button>
+          <p class="helper-text" id="share-status" role="status"></p>
+          <div class="share-panel" id="share-panel" hidden>
+            <input id="share-url" type="text" readonly aria-label="Share link" />
+            <button class="button" id="share-copy">Copy</button>
+            <a class="button secondary" id="share-open" target="_blank" rel="noopener">Open</a>
+          </div>
+
           <div class="footer">
             <span class="save-toast" id="save-toast">Saved!</span>
             <button class="button secondary" id="export-csv-btn">Export CSV</button>
@@ -799,6 +847,7 @@
       </div>
     </div>
 
+    <script src="/calc.js"></script>
     <script>
       const currencyFormatter = new Intl.NumberFormat("en-US", {
         style: "currency",
@@ -868,7 +917,12 @@
       let activeSplitItemId = null;
       let activeSplitSource = null;
 
-      const escapeAttr = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+      const escapeAttr = (s) =>
+        String(s ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
 
       const parseCurrency = (value) => {
         if (!value) return 0;
@@ -877,12 +931,6 @@
       };
 
       const formatCurrency = (value) => currencyFormatter.format(value);
-
-      const parsePercent = (value) => {
-        if (!value) return 0;
-        const numeric = Number.parseFloat(value.replace(/[^0-9.-]/g, ""));
-        return Number.isNaN(numeric) ? 0 : numeric / 100;
-      };
 
       const getPersonSubtotal = (person) =>
         person.items.reduce((total, item) => total + parseCurrency(item.price), 0);
@@ -893,61 +941,16 @@
       const getItemsSubtotal = () =>
         state.people.reduce((total, person) => total + getPersonSubtotal(person), 0) + getUnassignedSubtotal();
 
-      const getAllocationRatio = (person) => {
-        const subtotal = getPersonSubtotal(person);
-        const totalSubtotal = getItemsSubtotal();
-        if (!totalSubtotal) return 0;
-        return subtotal / totalSubtotal;
-      };
-
-      const getFeeAllocationRatio = (person) => {
-        if (state.bill.feeAllocation === "even") {
-          return state.people.length ? 1 / state.people.length : 0;
-        }
-        return getAllocationRatio(person);
-      };
-
-      const getBillTaxAmount = () => {
-        if (state.bill.taxMode === "percent") {
-          return getItemsSubtotal() * parsePercent(state.bill.tax);
-        }
-        return parseCurrency(state.bill.tax);
-      };
-
-      const getBillTipAmount = () => {
-        if (state.bill.tipMode === "percent") {
-          return getItemsSubtotal() * parsePercent(state.bill.tip);
-        }
-        return parseCurrency(state.bill.tip);
-      };
-
-      const getPersonTotals = (person) => {
-        const subtotal = getPersonSubtotal(person);
-        const ratio = getAllocationRatio(person);
-        const feeRatio = getFeeAllocationRatio(person);
-        const tax = getBillTaxAmount();
-        const tip = getBillTipAmount();
-        const fee = parseCurrency(state.bill.fee);
-        const taxShare = tax * ratio;
-        const tipShare = tip * ratio;
-        const feeShare = fee * feeRatio;
-        const total = subtotal + taxShare + tipShare + feeShare;
-        return { subtotal, taxShare, tipShare, feeShare, total };
-      };
+      const money = (cents) => formatCurrency(cents / 100);
 
       const renderSummary = () => {
-        const subtotal = getItemsSubtotal();
-        const tax = getBillTaxAmount();
-        const tip = getBillTipAmount();
-        const fee = parseCurrency(state.bill.fee);
-        const total = subtotal + tax + tip + fee;
-
-        elements.summarySubtotal.textContent = formatCurrency(subtotal);
-        elements.summaryTax.textContent = formatCurrency(tax);
-        elements.summaryTip.textContent = formatCurrency(tip);
-        elements.summaryFee.textContent = formatCurrency(fee);
-        elements.summaryTotal.textContent = formatCurrency(total);
-        elements.billTotal.textContent = formatCurrency(total);
+        const totals = BillCalc.compute(state);
+        elements.summarySubtotal.textContent = money(totals.subtotal);
+        elements.summaryTax.textContent = money(totals.tax);
+        elements.summaryTip.textContent = money(totals.tip);
+        elements.summaryFee.textContent = money(totals.fee);
+        elements.summaryTotal.textContent = money(totals.total);
+        elements.billTotal.textContent = money(totals.total);
       };
 
       const renderPersonSummary = () => {
@@ -960,31 +963,33 @@
           return;
         }
 
-        const unassignedTotal = getUnassignedSubtotal();
-        if (unassignedTotal > 0) {
+        const result = BillCalc.compute(state);
+        const { unassigned } = result;
+        const unassignedCharges = unassigned.total - unassigned.subtotal;
+        if (unassigned.total > 0) {
           const block = document.createElement("div");
           block.className = "person-breakdown";
           block.innerHTML = `
             <div class="summary-row">
               <strong>Unassigned</strong>
-              <strong>${formatCurrency(unassignedTotal)}</strong>
+              <strong>${money(unassigned.total)}</strong>
             </div>
-            ${state.unassigned.filter(i => parseCurrency(i.price) > 0).map(i => `
+            ${unassigned.items.filter((i) => i.cents).map((i) => `
             <div class="summary-row">
-              <span>${i.name || "Unnamed item"}</span>
-              <span>${formatCurrency(parseCurrency(i.price))}</span>
+              <span>${escapeAttr(i.name || "Unnamed item")}</span>
+              <span>${money(i.cents)}</span>
             </div>`).join("")}
+            ${unassignedCharges ? `<div class="summary-row"><span>Tax, tip & fees</span><span>${money(unassignedCharges)}</span></div>` : ""}
           `;
           elements.personSummary.appendChild(block);
         }
 
-        state.people.forEach((person) => {
-          const totals = getPersonTotals(person);
-          const name = person.name || "Untitled";
+        result.people.forEach((totals) => {
+          const name = totals.name || "Untitled";
           const note = state.bill.name.trim() || "Bill split";
           const venmoParams = new URLSearchParams({
             txn: "charge",
-            amount: totals.total.toFixed(2),
+            amount: (totals.total / 100).toFixed(2),
             note,
           });
           const venmoLink = `venmo://paycharge?${venmoParams.toString()}`;
@@ -992,9 +997,9 @@
           block.className = "person-breakdown";
           block.innerHTML = `
             <div class="summary-row">
-              <strong>${name}</strong>
+              <strong>${escapeAttr(name)}</strong>
               <div class="button-row">
-                <strong>${formatCurrency(totals.total)}</strong>
+                <strong>${money(totals.total)}</strong>
                 <a class="button venmo" href="${venmoLink}" target="_blank" rel="noopener">
                   Request on Venmo
                 </a>
@@ -1002,19 +1007,19 @@
             </div>
             <div class="summary-row">
               <span>Subtotal</span>
-              <span>${formatCurrency(totals.subtotal)}</span>
+              <span>${money(totals.subtotal)}</span>
             </div>
             <div class="summary-row">
               <span>Tax share</span>
-              <span>${formatCurrency(totals.taxShare)}</span>
+              <span>${money(totals.taxShare)}</span>
             </div>
             <div class="summary-row">
               <span>Tip share</span>
-              <span>${formatCurrency(totals.tipShare)}</span>
+              <span>${money(totals.tipShare)}</span>
             </div>
             <div class="summary-row">
               <span>Fee share</span>
-              <span>${formatCurrency(totals.feeShare)}</span>
+              <span>${money(totals.feeShare)}</span>
             </div>
           `;
           elements.personSummary.appendChild(block);
@@ -1099,12 +1104,17 @@
           if (!item) return;
           person.items = person.items.filter((i) => i.id !== itemId);
         }
-        const unitPrice = parseCurrency(item.price) / count;
-        selectedPersonIds.forEach((personId) => {
+        const cents = BillCalc.toCents(item.price);
+        const parts = BillCalc.splitCents(cents, count);
+        // Remember what was split so the share page can explain it.
+        const original = item.share?.of ?? cents;
+        const ways = (item.share?.ways ?? 1) * count;
+        selectedPersonIds.forEach((personId, index) => {
           const person = state.people.find((p) => p.id === personId);
-          if (person) {
-            person.items.push({ id: createId(), name: item.name, price: formatCurrency(unitPrice) });
-          }
+          if (!person) return;
+          const part = { id: createId(), name: item.name, price: money(parts[index]) };
+          if (ways > 1) part.share = { of: original, ways };
+          person.items.push(part);
         });
         activeSplitItemId = null;
         activeSplitSource = null;
@@ -1120,7 +1130,7 @@
 
           const header = document.createElement("header");
           header.innerHTML = `
-            <strong>${person.name || "Untitled person"}</strong>
+            <strong>${escapeAttr(person.name || "Untitled person")}</strong>
             <span class="pill">${formatCurrency(getPersonSubtotal(person))}</span>
           `;
 
@@ -1295,6 +1305,7 @@
           const item = state.unassigned.find((i) => i.id === itemId);
           if (item) {
             item[field] = target.value;
+            if (field === "price") delete item.share;
             if (typeof autoSave === "function") autoSave();
           }
         }
@@ -1379,6 +1390,7 @@
           const item = person.items.find((entry) => entry.id === itemId);
           if (!item) return;
           item[field] = target.value;
+          if (field === "price") delete item.share;
           renderSummary();
           syncPersonCardMeta(personId);
           renderPersonSummary();
@@ -1629,6 +1641,7 @@
       };
 
       const autoSave = () => {
+        hideStaleShareLink();
         clearTimeout(_saveTimer);
         _saveTimer = setTimeout(saveCurrentBill, 500);
       };
@@ -1686,6 +1699,67 @@
         renderBillsList();
       };
 
+      // --- Sharing ---
+
+      let lastShare = null; // { body, url }
+
+      const shareElements = {
+        button: document.querySelector("#share-btn"),
+        status: document.querySelector("#share-status"),
+        panel: document.querySelector("#share-panel"),
+        url: document.querySelector("#share-url"),
+        open: document.querySelector("#share-open"),
+        copy: document.querySelector("#share-copy"),
+      };
+
+      // A link is a snapshot, so don't keep showing it once the bill has changed.
+      function hideStaleShareLink() {
+        if (lastShare && lastShare.body !== JSON.stringify(state)) {
+          shareElements.panel.hidden = true;
+          shareElements.status.textContent = "";
+        }
+      }
+
+      const showShareLink = (url) => {
+        shareElements.url.value = url;
+        shareElements.open.href = url;
+        shareElements.panel.hidden = false;
+        shareElements.status.textContent = "Anyone with this link can view the breakdown. Later edits need a new link.";
+      };
+
+      shareElements.button.addEventListener("click", async () => {
+        const body = JSON.stringify(state);
+        if (lastShare?.body === body) return showShareLink(lastShare.url);
+        shareElements.button.disabled = true;
+        shareElements.panel.hidden = true;
+        shareElements.status.textContent = "Creating link…";
+        try {
+          const res = await fetch("/api/share", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.path) throw new Error(data.error || "Couldn't create the link.");
+          lastShare = { body, url: new URL(data.path, location.origin).href };
+          showShareLink(lastShare.url);
+        } catch (err) {
+          shareElements.status.textContent = err.message;
+        } finally {
+          shareElements.button.disabled = false;
+        }
+      });
+
+      shareElements.copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(shareElements.url.value);
+          shareElements.status.textContent = "Link copied.";
+        } catch {
+          shareElements.url.select();
+          shareElements.status.textContent = "Press Ctrl+C or long-press to copy.";
+        }
+      });
+
       // --- Bills manager event listeners ---
 
       document.querySelector("#bills-toggle").addEventListener("click", () => {
@@ -1722,17 +1796,14 @@
         rows.push([]);
 
         // Bill-level totals
-        const subtotal = getItemsSubtotal();
-        const tax = getBillTaxAmount();
-        const tip = getBillTipAmount();
-        const fee = parseCurrency(state.bill.fee);
-        const grandTotal = subtotal + tax + tip + fee;
+        const result = BillCalc.compute(state);
+        const dollars = (cents) => (cents / 100).toFixed(2);
         rows.push(["BILL TOTALS"]);
-        rows.push(["Subtotal", subtotal.toFixed(2)]);
-        rows.push(["Tax", tax.toFixed(2)]);
-        rows.push(["Tip", tip.toFixed(2)]);
-        rows.push(["Fees", fee.toFixed(2)]);
-        rows.push(["Grand Total", grandTotal.toFixed(2)]);
+        rows.push(["Subtotal", dollars(result.subtotal)]);
+        rows.push(["Tax", dollars(result.tax)]);
+        rows.push(["Tip", dollars(result.tip)]);
+        rows.push(["Fees", dollars(result.fee)]);
+        rows.push(["Grand Total", dollars(result.total)]);
         rows.push([]);
 
         // Unassigned items
@@ -1749,15 +1820,15 @@
         // Per-person breakdown
         rows.push(["PERSON BREAKDOWN"]);
         rows.push(["Person", "Item", "Item Price", "Subtotal", "Tax Share", "Tip Share", "Fee Share", "Total"]);
-        state.people.forEach(person => {
-          const totals = getPersonTotals(person);
+        state.people.forEach((person, personIndex) => {
+          const totals = result.people[personIndex];
           const name = person.name || "Untitled";
           if (person.items.length === 0) {
-            rows.push([name, "", "", totals.subtotal.toFixed(2), totals.taxShare.toFixed(2), totals.tipShare.toFixed(2), totals.feeShare.toFixed(2), totals.total.toFixed(2)]);
+            rows.push([name, "", "", dollars(totals.subtotal), dollars(totals.taxShare), dollars(totals.tipShare), dollars(totals.feeShare), dollars(totals.total)]);
           } else {
             person.items.forEach((item, idx) => {
               if (idx === 0) {
-                rows.push([name, item.name || "Unnamed item", parseCurrency(item.price).toFixed(2), totals.subtotal.toFixed(2), totals.taxShare.toFixed(2), totals.tipShare.toFixed(2), totals.feeShare.toFixed(2), totals.total.toFixed(2)]);
+                rows.push([name, item.name || "Unnamed item", parseCurrency(item.price).toFixed(2), dollars(totals.subtotal), dollars(totals.taxShare), dollars(totals.tipShare), dollars(totals.feeShare), dollars(totals.total)]);
               } else {
                 rows.push(["", item.name || "Unnamed item", parseCurrency(item.price).toFixed(2), "", "", "", "", ""]);
               }
