@@ -43,3 +43,12 @@
 ### Rounding and reconciliation
 - Rounding happens **per person**.
 - If the calculated total does not match the user-provided actual total, the **difference is displayed** for reconciliation.
+
+## Share links
+
+"Share breakdown" saves a read-only snapshot of the bill and returns a link like `/s/<id>`. Anyone with the link can view it.
+
+Snapshots are JSON files, so the server needs storage that survives deploys:
+
+- **Railway:** attach a volume to the service (any mount path, for example `/data`). Railway sets `RAILWAY_VOLUME_MOUNT_PATH` and the app uses it. Without a volume, sharing is turned off and the app says so.
+- **Elsewhere:** set `DATA_DIR`. Locally it defaults to `./data`.

@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <meta property="og:title" content="Your share of the bill" />
+    <meta property="og:description" content="See what each person owes and why." />
+    <title>Bill breakdown</title>
+    <style>
+      :root { font-family: "Inter", "Segoe UI", sans-serif; background: #f3f4f6; color: #111827; }
+      * { box-sizing: border-box; }
+      body { margin: 0; padding: 16px; }
+      main { max-width: 560px; margin: 0 auto; display: grid; gap: 14px; }
+      h1 { margin: 0; font-size: 24px; overflow-wrap: anywhere; }
+      p { margin: 0; }
+      .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 16px; display: grid; gap: 8px; }
+      .card.warn { border-color: #fbbf24; }
+      .muted { color: #6b7280; font-size: 13px; }
+      .row { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+      .row > :first-child { min-width: 0; overflow-wrap: anywhere; }
+      .row > :last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .row.heading { font-size: 18px; font-weight: 700; }
+      .row.total { border-top: 1px solid #e5e7eb; padding-top: 8px; font-weight: 700; }
+    </style>
+  </head>
+  <body>
+    <main id="main"><p class="muted">Loading…</p></main>
+    <script src="/calc.js"></script>
+    <script>
+      const main = document.querySelector("#main");
+      const money = (cents) =>
+        new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
+
+      // Everything user-entered goes through textContent, never innerHTML.
+      const el = (tag, className, textContent) => {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (textContent !== undefined) node.textContent = textContent;
+        return node;
+      };
+
+      const row = (label, value, note, className = "") => {
+        const node = el("div", `row ${className}`);
+        const left = el("div");
+        left.append(el("div", "", label));
+        if (note) left.append(el("div", "muted", note));
+        node.append(left, el("div", "", value));
+        return node;
+      };
+
+      const percentOf = (part, whole) => `${((part / whole) * 100).toFixed(1).replace(/\.0$/, "")}%`;
+
+      const render = (data) => {
+        const result = BillCalc.compute(data);
+        const { bill } = data;
+        const title = bill.name.trim() || "Bill breakdown";
+        document.title = `${title} · Bill breakdown`;
+
+        const intro = el("section", "card");
+        intro.append(el("h1", "", title));
+        const date = new Date(data.createdAt).toLocaleDateString("en-US", { dateStyle: "medium" });
+        intro.append(el("p", "muted", `Shared ${date}`));
+        intro.append(row("Items", money(result.subtotal)));
+        if (result.tax) intro.append(row(bill.taxMode === "percent" ? `Tax (${BillCalc.parseNumber(bill.tax)}%)` : "Tax", money(result.tax)));
+        if (result.tip) intro.append(row(bill.tipMode === "percent" ? `Tip (${BillCalc.parseNumber(bill.tip)}%)` : "Tip", money(result.tip)));
+        if (result.fee) intro.append(row("Fees", money(result.fee)));
+        intro.append(row("Bill total", money(result.total), null, "total"));
+        if (result.actualTotal !== null && result.actualTotal !== result.total) {
+          const gap = result.actualTotal - result.total;
+          intro.append(
+            el("p", "muted", `The receipt says ${money(result.actualTotal)}, which is ${money(Math.abs(gap))} ${gap > 0 ? "more" : "less"} than this breakdown.`)
+          );
+        }
+
+        const how = ["Tax and tip are split in proportion to what each person ordered."];
+        if (result.fee) {
+          how.push(
+            bill.feeAllocation === "even"
+              ? "Fees are split evenly."
+              : "Fees are split in proportion too."
+          );
+        }
+        how.push("Amounts are rounded so everything adds up to the exact cent.");
+        intro.append(el("p", "muted", how.join(" ")));
+
+        const groupCard = (group, name, isUnassigned) => {
+          const card = el("section", isUnassigned ? "card warn" : "card");
+          card.append(row(name, money(group.total), null, "heading"));
+          if (!group.items.length) card.append(el("p", "muted", "No items."));
+          group.items.forEach((item) => {
+            const note = item.share ? `1/${item.share.ways} share of ${money(item.share.of)}` : null;
+            card.append(row(item.name || "Unnamed item", money(item.cents), note));
+          });
+
+          card.append(row("Subtotal", money(group.subtotal), null, "total"));
+          const ofItems = result.subtotal
+            ? `${percentOf(group.subtotal, result.subtotal)} of all items`
+            : null;
+          if (group.taxShare) card.append(row("Tax", money(group.taxShare), ofItems && `${ofItems}, so that share of ${money(result.tax)}`));
+          if (group.tipShare) card.append(row("Tip", money(group.tipShare), ofItems && `${ofItems}, so that share of ${money(result.tip)}`));
+          if (group.feeShare) {
+            const note =
+              bill.feeAllocation === "even"
+                ? `${money(result.fee)} split ${result.people.length} ways`
+                : ofItems && `${ofItems}, so that share of ${money(result.fee)}`;
+            card.append(row("Fees", money(group.feeShare), note));
+          }
+          card.append(row(isUnassigned ? "Not yet covered" : "Owes", money(group.total), null, "total"));
+          return card;
+        };
+
+        const cards = result.people.map((p, i) => groupCard(p, p.name || `Person ${i + 1}`, false));
+        if (result.unassigned.total || result.unassigned.items.length) {
+          cards.push(groupCard(result.unassigned, "Not assigned to anyone", true));
+        }
+        main.replaceChildren(intro, ...cards);
+      };
+
+      const fail = (message) => main.replaceChildren(el("section", "card", message));
+
+      const id = location.pathname.split("/").filter(Boolean).pop();
+      fetch(`/api/share/${encodeURIComponent(id)}`)
+        .then((res) => {
+          if (res.status === 404) throw new Error("This share link doesn't exist.");
+          if (!res.ok) throw new Error("Couldn't load this bill. Try again in a moment.");
+          return res.json();
+        })
+        .then(render)
+        .catch((err) => fail(err.message));
+    </script>
+  </body>
+</html>

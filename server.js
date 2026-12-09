@@ -1,12 +1,16 @@
 const express = require("express");
 const path = require("path");
 const Anthropic = require("@anthropic-ai/sdk");
+const { registerShareRoutes } = require("./share");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Railway sits in front of the app; trust it so rate limits see the real client IP.
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "10mb" }));
 app.use(express.static(path.join(__dirname, "public")));
+registerShareRoutes(app, path.join(__dirname, "public"));
 
 const anthropic = new Anthropic.default();
 
@@ -62,13 +66,25 @@ app.post("/api/parse-receipt", async (req, res) => {
       return res.status(400).json({ error: 'type must be "url" or "image"' });
     }
 
-    const result = await anthropic.messages.create({
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 1024,
-      messages,
-    });
+    const result = await anthropic.messages.create(
+      {
+        model: "claude-sonnet-5-5",
+        // Leaves room for thinking as well as a long receipt's JSON.
+        max_tokens: 16000,
+        output_config: { effort: "low" },
+        // If a safety check declines the request, the API retries on a fallback model.
+        fallbacks: "default",
+        messages,
+      },
+      { headers: { "anthropic-beta": "server-side-fallback-2026-07-01" } }
+    );
 
-    const text = result.content[0].text;
+    if (result.stop_reason === "refusal" || result.stop_reason === "max_tokens") {
+      return res.status(500).json({ error: "Couldn't read that receipt" });
+    }
+
+    // The first block may be a thinking block, so pick the text out by type.
+    const text = result.content.filter((block) => block.type === "text").map((block) => block.text).join("");
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
       return res.status(500).json({ error: "Failed to extract structured data" });
